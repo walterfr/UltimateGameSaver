@@ -16,7 +16,7 @@ Alvo: Windows (pronto), Linux (pronto, sem teste em máquina real) e Android (ar
 | 2. Linux (Steam/Flatpak, Proton, Heroic, Lutris, AppImage/deb) | ✔ no código e no CI — **falta testar em máquina Linux real** |
 | 3. Emuladores e ports (`core/data/extras.yaml`) | ✔ |
 | 4. App desktop Tauri 2 + instalador NSIS | ✔ — Release v0.1.0 publicada (só Windows, build local) |
-| Release automática (AppImage, .deb, NSIS pelo CI) | ✔ — Release v0.2.0 publicada com AppImage (79 MB), .deb (4,6 MB) e .exe (2,9 MB) gerados pelo `release.yml` |
+| Release automática (AppImage, .deb, NSIS pelo CI) | ✔ — última: v0.3.0, com AppImage (79 MB), .deb (4,6 MB) e .exe (2,9 MB) gerados pelo `release.yml` |
 | 5. Android (armazenamento compartilhado) | ✔ — testado num Lenovo Tab (Android 16): acha, faz backup e restaura saves de RetroArch e PPSSPP. Falta: `Android/data` (Shizuku), APK assinado na release |
 | 6. Remapeamento de IDs entre PCs/contas, sync PC ↔ Android | pendente |
 
@@ -133,7 +133,8 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
   (sem anexos — o workflow anexa). Conferir em Actions → Release e `gh release view v<versão>`.
 - Refazer anexos de uma release existente: Actions → Release → Run workflow → informar a tag.
 - Notas em português; avisar que o instalador Windows **não é assinado** (SmartScreen) e que o Linux é experimental até ser testado em máquina real.
-- Última release: **v0.2.0** (suporte a Linux), anexos gerados pelo workflow sem erro. Próxima versão: 0.3.0.
+- Última release: **v0.3.0** (correções de ordem dos snapshots, validação do registro e cotas), com AppImage, .deb e .exe gerados pelo workflow. Próxima versão: 0.4.0.
+- APK Android ainda **não** é publicado: falta decidir a chave de assinatura (keystore guardada em secrets do repositório, com cópia de segurança fora do GitHub — sem ela não dá para publicar atualizações). Decisão do dono do repositório.
 
 ## Pegadinhas do ambiente (Windows)
 
