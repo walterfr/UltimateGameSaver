@@ -41,7 +41,10 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev file
       - name: Build dos instaladores
         working-directory: app/src-tauri
-        run: npx --yes @tauri-apps/cli@2 build
+        # CLI fixada no package.json/package-lock.json
+        run: |
+          npm ci
+          npm run tauri build
       - name: Anexar à release
         shell: bash
         run: |

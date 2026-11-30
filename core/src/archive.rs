@@ -1,6 +1,7 @@
 //! Snapshots em zip + `mapping.yaml`, e restauração com backup de segurança.
 //!
-//! Layout: `<raiz>/<jogo>/<AAAA-MM-DDTHH-MM-SSZ>[-pre-restore].zip`
+//! Layout: `<raiz>/<jogo>/<AAAA-MM-DDTHH-MM-SS-mmmZ>[-pre-restore][~N].zip`
+//! A ordem alfabética dos nomes é a ordem de criação (`~` vem depois de `.`).
 
 use crate::scan::{is_under, norm, Env, Found};
 use anyhow::{bail, Context, Result};
@@ -14,8 +15,11 @@ use std::{
 };
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-/// Snapshots mantidos por jogo.
+/// Backups normais mantidos por jogo.
 pub const KEEP: usize = 10;
+/// Snapshots de segurança (`-pre-restore`) mantidos por jogo — cota separada, para restaurações
+/// repetidas não apagarem backups normais.
+pub const KEEP_PRE_RESTORE: usize = 5;
 pub const PRE_RESTORE: &str = "-pre-restore";
 
 #[derive(Serialize, Deserialize, Default)]
@@ -36,7 +40,8 @@ pub struct Entry {
 
 pub enum Outcome {
     Created(PathBuf),
-    Unchanged,
+    /// Estado atual igual a este snapshot já existente.
+    Unchanged(PathBuf),
     Nothing,
 }
 
@@ -91,25 +96,20 @@ pub fn backup(found: &Found, env: &Env, root: &Path, suffix: &str) -> Result<Out
         reg_data.push(bytes);
     }
 
+    // igual a qualquer snapshot guardado (não só o último): após restaurar um backup antigo,
+    // o próximo backup não duplica esse estado
     let existing = snapshots(root, &found.name)?;
-    if let Some(last) = existing.last() {
-        let prev = read_mapping(last)?;
+    for snap in existing.iter().rev() {
+        let prev = read_mapping(snap)?;
         if prev.files == mapping.files && prev.registry == mapping.registry {
-            // data do zip = "conferido em", para a UI não marcar como alterado após um restore
-            let _ = fs::File::options().append(true).open(last).and_then(|f| f.set_modified(SystemTime::now()));
-            return Ok(Outcome::Unchanged);
+            touch_latest(&existing);
+            return Ok(Outcome::Unchanged(snap.clone()));
         }
     }
 
     let dir = game_dir(root, &found.name);
     fs::create_dir_all(&dir)?;
-    let mut path = dir.join(format!("{}{suffix}.zip", mapping.created));
-    for n in 1.. {
-        if !path.exists() {
-            break;
-        }
-        path = dir.join(format!("{}{suffix}-{n}.zip", mapping.created));
-    }
+    let path = new_snapshot_path(&dir, &mapping.created, suffix);
     let tmp = path.with_extension("zip.tmp");
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     let mut z = ZipWriter::new(fs::File::create(&tmp)?);
@@ -132,11 +132,35 @@ pub fn backup(found: &Found, env: &Env, root: &Path, suffix: &str) -> Result<Out
     z.finish()?.sync_all()?;
     fs::rename(&tmp, &path)?;
 
-    let all = snapshots(root, &found.name)?;
-    for old in &all[..all.len().saturating_sub(KEEP)] {
+    let (pre, normal): (Vec<PathBuf>, Vec<PathBuf>) =
+        snapshots(root, &found.name)?.into_iter().partition(|p| is_pre_restore(p));
+    for old in normal[..normal.len().saturating_sub(KEEP)].iter().chain(&pre[..pre.len().saturating_sub(KEEP_PRE_RESTORE)]) {
         fs::remove_file(old)?;
     }
     Ok(Outcome::Created(path))
+}
+
+fn is_pre_restore(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().contains(PRE_RESTORE))
+}
+
+/// Caminho livre para um snapshot novo; colisão no mesmo milissegundo ganha `~N`.
+fn new_snapshot_path(dir: &Path, stamp: &str, suffix: &str) -> PathBuf {
+    let mut path = dir.join(format!("{stamp}{suffix}.zip"));
+    for n in 1.. {
+        if !path.exists() {
+            break;
+        }
+        path = dir.join(format!("{stamp}{suffix}~{n}.zip"));
+    }
+    path
+}
+
+/// Data do zip mais novo = "conferido em"; a UI compara com a data dos saves para mostrar "Alterado".
+fn touch_latest(snaps: &[PathBuf]) {
+    if let Some(last) = snaps.last() {
+        let _ = fs::File::options().append(true).open(last).and_then(|f| f.set_modified(SystemTime::now()));
+    }
 }
 
 /// Restaura `snapshot` (nome do arquivo, com ou sem `.zip`) ou o último backup normal.
@@ -148,7 +172,7 @@ pub fn restore(current: &Found, env: &Env, root: &Path, snapshot: Option<&str>) 
             let n = p.file_name().unwrap().to_string_lossy();
             n == s || n.trim_end_matches(".zip") == s
         }),
-        None => snaps.iter().rev().find(|p| !p.to_string_lossy().contains(PRE_RESTORE)),
+        None => snaps.iter().rev().find(|p| !is_pre_restore(p)),
     }
     .context("nenhum snapshot encontrado")?
     .clone();
@@ -184,6 +208,9 @@ pub fn restore(current: &Found, env: &Env, root: &Path, snapshot: Option<&str>) 
             if sha(&bytes) != e.sha256 {
                 bail!("arquivo corrompido no backup: {}", e.path);
             }
+            if !reg_keys_ok(&bytes, &e.path) {
+                bail!("o registro no backup altera chaves fora de {} — restauração cancelada", e.path);
+            }
             regs.push(bytes);
         }
         Ok(())
@@ -194,10 +221,10 @@ pub fn restore(current: &Found, env: &Env, root: &Path, snapshot: Option<&str>) 
         return Err(e);
     }
 
-    // 2. guardar o estado atual
+    // 2. guardar o estado atual (se já existe igual, "desfazer" usa esse snapshot)
     let safety = match backup(current, env, root, PRE_RESTORE) {
-        Ok(Outcome::Created(p)) => Some(p),
-        Ok(_) => None,
+        Ok(Outcome::Created(p) | Outcome::Unchanged(p)) => Some(p),
+        Ok(Outcome::Nothing) => None,
         Err(e) => {
             cleanup(&staged);
             return Err(e.context("backup de segurança falhou; nada foi restaurado"));
@@ -211,7 +238,41 @@ pub fn restore(current: &Found, env: &Env, root: &Path, snapshot: Option<&str>) 
     for bytes in &regs {
         reg_import(bytes)?;
     }
+    // o estado restaurado já está guardado em `path`: não mostrar "Alterado"
+    touch_latest(&snapshots(root, &current.name)?);
+    // nada a desfazer se o estado anterior já era o próprio snapshot restaurado
+    let safety = safety.filter(|s| *s != path);
     Ok(Restored { snapshot: path, files: staged.len(), registry: regs.len(), safety })
+}
+
+/// Texto de um `.reg` (o `reg export` grava UTF-16 LE com BOM).
+fn reg_text(bytes: &[u8]) -> String {
+    match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(b) => String::from_utf16_lossy(&b.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        None => String::from_utf8_lossy(bytes).into_owned(),
+    }
+}
+
+/// O `.reg` só pode mexer na chave que foi salva (ou subchaves dela), e ela tem que ser do usuário atual.
+fn reg_keys_ok(bytes: &[u8], key: &str) -> bool {
+    let key = key.replace('/', "\\");
+    if !key.to_ascii_uppercase().starts_with("HKEY_CURRENT_USER\\") {
+        return false;
+    }
+    let mut any = false;
+    for line in reg_text(bytes).lines() {
+        let Some(k) = line.trim().strip_prefix('[') else { continue };
+        let k = k.trim_end_matches(']').trim_start_matches('-');
+        let inside = k.len() >= key.len()
+            && k.is_char_boundary(key.len())
+            && k[..key.len()].eq_ignore_ascii_case(&key)
+            && (k.len() == key.len() || k.as_bytes()[key.len()] == b'\\');
+        if !inside {
+            return false;
+        }
+        any = true;
+    }
+    any
 }
 
 /// Executáveis em execução dentro de `dir` (jogo aberto = não restaurar).
@@ -328,11 +389,14 @@ pub fn expand(generalized: &str, env: &Env, base: Option<&Path>) -> Result<PathB
     Ok(PathBuf::from(format!("{value}{tail}")))
 }
 
+/// `AAAA-MM-DDTHH-MM-SS-mmmZ` (UTC). Milissegundos para dois snapshots no mesmo segundo
+/// (ex.: backup e `-pre-restore`) ficarem em ordem.
 fn stamp() -> String {
-    let s = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let s = ms / 1000;
     let (y, m, d) = civil((s / 86400) as i64);
     let t = s % 86400;
-    format!("{y:04}-{m:02}-{d:02}T{:02}-{:02}-{:02}Z", t / 3600, t / 60 % 60, t % 60)
+    format!("{y:04}-{m:02}-{d:02}T{:02}-{:02}-{:02}-{:03}Z", t / 3600, t / 60 % 60, t % 60, ms % 1000)
 }
 
 /// Dias desde 1970-01-01 para (ano, mês, dia). Algoritmo de Howard Hinnant.
@@ -418,7 +482,7 @@ mod tests {
         assert_eq!(found.files.len(), 2);
 
         assert!(matches!(backup(&found, &env, &root, "").unwrap(), Outcome::Created(_)));
-        assert!(matches!(backup(&found, &env, &root, "").unwrap(), Outcome::Unchanged));
+        assert!(matches!(backup(&found, &env, &root, "").unwrap(), Outcome::Unchanged(_)));
         let mapping = read_mapping(snapshots(&root, name).unwrap().last().unwrap()).unwrap();
         assert_eq!(mapping.files[0].path, "<winAppData>/TestGame/slot1.sav");
 
@@ -430,6 +494,11 @@ mod tests {
         assert_eq!(fs::read_to_string(saves.join("slot1.sav")).unwrap(), "original 1");
         assert_eq!(fs::read_to_string(saves.join("slot2.sav")).unwrap(), "original 2");
 
+        // backup logo após restaurar não duplica o snapshot restaurado
+        let current = scan::resolve(name, game, &env, &stores);
+        assert!(matches!(backup(&current, &env, &root, "").unwrap(), Outcome::Unchanged(_)));
+        assert_eq!(snapshots(&root, name).unwrap().len(), 2); // original + pre-restore
+
         // desfazer: o snapshot de segurança tem o estado "estragado"
         let safety = r.safety.unwrap();
         let current = scan::resolve(name, game, &env, &stores);
@@ -437,5 +506,38 @@ mod tests {
         assert_eq!(fs::read_to_string(saves.join("slot1.sav")).unwrap(), "estragado");
 
         fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    /// Nome alfabético = ordem de criação, inclusive com colisão e `-pre-restore` no mesmo segundo.
+    #[test]
+    fn snapshot_order() {
+        let dir = std::env::temp_dir().join(format!("ugs-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let s = "2026-11-20T21-41-39-100Z";
+        let first = new_snapshot_path(&dir, s, "");
+        fs::write(&first, "").unwrap();
+        let second = new_snapshot_path(&dir, s, "");
+        assert_eq!(second.file_name().unwrap(), "2026-11-20T21-41-39-100Z~1.zip");
+        fs::write(&second, "").unwrap();
+        let pre = new_snapshot_path(&dir, "2026-11-20T21-41-39-250Z", PRE_RESTORE);
+        fs::write(&pre, "").unwrap();
+        let mut names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        names.sort();
+        assert_eq!(names, [first, second, pre]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn registry_keys() {
+        let utf16 = |s: &str| [0xFF, 0xFE].into_iter().chain(s.encode_utf16().flat_map(u16::to_le_bytes)).collect::<Vec<u8>>();
+        let key = "HKEY_CURRENT_USER/Software/Foo/Bar";
+        let ok = "Windows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Software\\Foo\\Bar]\r\n\"x\"=dword:00000001\r\n\r\n[HKEY_CURRENT_USER\\Software\\Foo\\Bar\\Sub]\r\n";
+        assert!(reg_keys_ok(&utf16(ok), key));
+        let evil = format!("{ok}\r\n[HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run]\r\n\"x\"=\"evil.exe\"\r\n");
+        assert!(!reg_keys_ok(&utf16(&evil), key));
+        assert!(!reg_keys_ok(&utf16("[HKEY_CURRENT_USER\\Software\\Foo\\BarX]\r\n"), key)); // prefixo sem `\`
+        assert!(!reg_keys_ok(&utf16("[HKEY_LOCAL_MACHINE\\Software\\Foo]\r\n"), "HKEY_LOCAL_MACHINE/Software/Foo"));
+        assert!(!reg_keys_ok(&utf16("Windows Registry Editor Version 5.00\r\n"), key)); // sem chave nenhuma
     }
 }

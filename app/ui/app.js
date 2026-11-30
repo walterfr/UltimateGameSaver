@@ -21,7 +21,7 @@ function ago(s) {
 }
 
 function snapDate(file) {
-  const m = file.match(/(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)Z/);
+  const m = file.match(/(\d{4})-(\d\d)-(\d\d)T(\d\d)-(\d\d)-(\d\d)(?:-\d{3})?Z/);
   if (!m) return file;
   return new Date(Date.UTC(m[1], m[2] - 1, m[3], m[4], m[5], m[6])).toLocaleString('pt-BR');
 }

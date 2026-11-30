@@ -53,7 +53,7 @@ cargo run -p ugs -- restore "Nome" [--snapshot ARQ] [--force]
 cargo run -p ugs -- snapshots "Nome"
 cargo run -p ugs -- root add <pasta>         # pastas raiz (emuladores portáteis, ports, ROMs)
 cargo run -p ugs-app                         # app desktop
-cd app/src-tauri; npx @tauri-apps/cli@2 build   # instalador: target/release/bundle/nsis/*.exe
+cd app/src-tauri; npm install; npm run tauri build   # instalador: target/release/bundle/nsis/*.exe (CLI fixada no package.json)
 ```
 
 Use `--dir <pasta>` ou a variável `UGS_BACKUP_DIR` para a pasta de backup. **Durante o desenvolvimento, nunca faça backup/restore na pasta real do usuário** — use uma pasta temporária.
@@ -64,11 +64,12 @@ Use `--dir <pasta>` ou a variável `UGS_BACKUP_DIR` para a pasta de backup. **Du
   - `manifest.yaml` + `manifest.etag` — cache do manifesto
   - `roots.txt` — pastas raiz, uma por linha
   - `backup_dir.txt` — pasta de backup escolhida (se ausente: `~/Ultimate Game Saver`)
-- Backups: `<pasta de backup>/<nome do jogo sanitizado>/<AAAA-MM-DDTHH-MM-SSZ>[-pre-restore][-N].zip`
+- Backups: `<pasta de backup>/<nome do jogo sanitizado>/<AAAA-MM-DDTHH-MM-SS-mmmZ>[-pre-restore][~N].zip`
+  - Ordem alfabética dos nomes = ordem de criação (milissegundos no carimbo; colisão vira `~N`, e `~` vem depois de `.`). Backups antigos sem milissegundos (`…SSZ.zip`) continuam válidos.
   - `mapping.yaml` — jogo, data, e para cada arquivo: caminho generalizado, sha256, tamanho
   - `files/<caminho sem < > :>` — conteúdo
   - `registry/<i>.reg` — chaves HKCU exportadas com `reg export`
-  - Mantém os 10 snapshots mais novos por jogo (`archive::KEEP`)
+  - Mantém os 10 backups normais mais novos (`archive::KEEP`) e, em cota separada, os 5 `-pre-restore` mais novos (`KEEP_PRE_RESTORE`)
 
 ## Conceitos-chave
 
@@ -98,8 +99,9 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
 - ponytail: saves dentro de prefixo são generalizados como caminho Linux (`<home>/.local/share/Steam/...`), então restaurar um save de Windows dentro do Proton (ou o contrário) ainda não funciona — é a Fase 6. Registro do Wine (`user.reg`) não entra no backup.
 
 ### Invariantes de segurança (não quebrar)
-- **Backup**: arquivos lidos em streaming com hash; se o hash mudar entre a 1ª e a 2ª leitura, aborta ("mudou durante o backup"). Escreve `.zip.tmp` e renomeia. Se nada mudou, não cria snapshot e só atualiza a data do último zip (a UI usa essa data como "conferido em").
-- **Restore**: (1) extrai tudo para `<destino>.ugs-tmp` conferindo sha256 — originais intactos; (2) faz snapshot `-pre-restore` do estado atual; (3) só então renomeia. Qualquer erro antes do passo 3 apaga os temporários. Caminhos com `..` no mapping são rejeitados.
+- **Backup**: arquivos lidos em streaming com hash; se o hash mudar entre a 1ª e a 2ª leitura, aborta ("mudou durante o backup"). Escreve `.zip.tmp` e renomeia. Se o estado for igual a **qualquer** snapshot já guardado, não cria outro (`Outcome::Unchanged(<esse snapshot>)`) e só atualiza a data do zip mais novo (a UI usa essa data como "conferido em").
+- **Restore**: (1) extrai tudo para `<destino>.ugs-tmp` conferindo sha256 — originais intactos; (2) faz snapshot `-pre-restore` do estado atual (se esse estado já existe, "desfazer" aponta para o snapshot igual); (3) só então renomeia e atualiza a data do zip mais novo. Qualquer erro antes do passo 3 apaga os temporários. Caminhos com `..` no mapping são rejeitados.
+- **Registro no restore**: cada `.reg` do zip só é importado se todas as chaves `[...]` forem a chave salva no mapping (ou subchaves) e ela for de `HKEY_CURRENT_USER` (`archive::reg_keys_ok`). Protege contra zip adulterado numa pasta de nuvem compartilhada (ex.: gravar em `...\CurrentVersion\Run`).
 - Restore recusa se houver processo rodando dentro de `<base>` (a não ser com `--force`).
 - Restaurar sem `--snapshot` usa o último snapshot **normal** (ignora `-pre-restore`).
 - Registro: só `HKEY_CURRENT_USER` (HKLM exige admin para importar).
@@ -112,7 +114,7 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
 - Estado: manifesto em cache (`Arc`), último scan (`found`) e lojas detectadas (`stores`).
 - Fechar a janela esconde (bandeja). Monitor: a cada 5 s vê processos; quando um jogo com `<base>` fecha, faz backup 10 s depois e emite o evento `auto-backup`.
 - Status "Alterado" = algum arquivo com data mais nova que o último zip (não compara hashes).
-- `app/src-tauri/gen/` é gerado — está no `.gitignore`.
+- `app/src-tauri/gen/schemas/` e `gen/android/.kotlin/` são gerados e ficam no `.gitignore`; `gen/android/` é versionado (editado à mão).
 - Ícones em `app/src-tauri/icons/` foram gerados com System.Drawing (ICO com PNG embutido).
 
 ## Convenções
@@ -143,12 +145,12 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
 
 ## CI
 
-`.github/workflows/ci.yml`: em cada push na `main` e em PRs, roda `cargo test --workspace` e `cargo build -p ugs-app` no Ubuntu e no Windows. É a única verificação de build Linux disponível a partir da máquina Windows de desenvolvimento (o WSL dela não tem gcc; `cargo check --target x86_64-unknown-linux-gnu` falha no `ring`, que precisa de compilador C). Último run verde: commit `7b7aae6` (5 testes nos dois sistemas).
+`.github/workflows/ci.yml`: em cada push na `main` e em PRs, roda `cargo test --workspace` e `cargo build -p ugs-app` no Ubuntu e no Windows. É a única verificação de build Linux disponível a partir da máquina Windows de desenvolvimento (o WSL dela não tem gcc; `cargo check --target x86_64-unknown-linux-gnu` falha no `ring`, que precisa de compilador C). Conferir o último resultado com `gh run list --repo walterfr/UltimateGameSaver --limit 3`.
 
 ## Linux: build e pendências
 
 - Dependências do app (Debian/Ubuntu): `libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev`.
-- Pacotes: `cd app/src-tauri && npx @tauri-apps/cli@2 build` gera AppImage e .deb (`tauri.linux.conf.json`).
+- Pacotes: `cd app/src-tauri && npm ci && npm run tauri build` gera AppImage e .deb (`tauri.linux.conf.json`).
 - Ainda não testado em máquina Linux real (Steam Deck é o alvo principal): detecção Steam/Proton/Heroic/Lutris, regras Linux/Flatpak do `extras.yaml`, bandeja no GNOME/KDE.
 
 ## Android

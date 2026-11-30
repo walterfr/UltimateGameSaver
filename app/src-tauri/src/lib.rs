@@ -162,7 +162,7 @@ fn backup_games(app: &AppHandle, names: &[String]) -> Result<Vec<String>> {
             let Some((n, g)) = scan::find(&m, name) else { return format!("✘ {name}: não está no manifesto") };
             match archive::backup(&scan::resolve(n, g, &env, &stores), &env, &root, "") {
                 Ok(Outcome::Created(_)) => format!("✔ {n}: backup criado"),
-                Ok(Outcome::Unchanged) => format!("= {n}: sem mudanças"),
+                Ok(Outcome::Unchanged(_)) => format!("= {n}: sem mudanças"),
                 Ok(Outcome::Nothing) => format!("– {n}: nenhum save encontrado"),
                 Err(e) => format!("✘ {n}: {e:#}"),
             }

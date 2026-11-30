@@ -114,7 +114,7 @@ fn main() -> Result<()> {
             for f in &found {
                 match archive::backup(f, &env, &root, "") {
                     Ok(Outcome::Created(p)) => println!("✔ {}: {}", f.name, p.display()),
-                    Ok(Outcome::Unchanged) => println!("= {}: sem mudanças", f.name),
+                    Ok(Outcome::Unchanged(_)) => println!("= {}: sem mudanças", f.name),
                     Ok(Outcome::Nothing) => println!("– {}: nenhum save encontrado", f.name),
                     Err(e) => {
                         failed += 1;
