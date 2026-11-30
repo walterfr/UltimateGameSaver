@@ -87,6 +87,7 @@ pub struct Found {
 
 pub fn scan(manifest: &Manifest, env: &Env, stores: &Stores, filter: Option<&str>) -> Vec<Found> {
     let filter = filter.map(str::to_lowercase);
+    // ponytail: sequencial de propósito — em threads ficou ~4x mais lento no Windows (disputa no disco)
     manifest
         .iter()
         .filter(|(n, _)| filter.as_ref().map_or(true, |f| n.to_lowercase().contains(f)))
@@ -287,6 +288,26 @@ fn cfg_dir(text: &str, key: &str, cfg: &Path) -> Option<PathBuf> {
 
 /// `ignore_case`: no Windows e em prefixos Wine (regras de Windows) maiúsculas não importam.
 fn collect(pattern: &str, out: &mut BTreeSet<PathBuf>, ignore_case: bool) {
+    // Atalho: o `glob` sem diferenciar maiúsculas lista cada pasta do caminho (~250 µs por padrão,
+    // 45 mil padrões no manifesto). Quase todos falham já na parte fixa do caminho, então checar
+    // essa parte com um `stat` antes. Só vale onde o próprio sistema de arquivos ignora maiúsculas
+    // (Windows) ou quando o padrão diferencia maiúsculas.
+    if !ignore_case || cfg!(windows) {
+        let wild = |s: &str| s.contains(['*', '?', '[']);
+        if !wild(pattern) {
+            let p = Path::new(pattern);
+            if p.is_file() {
+                out.insert(p.to_path_buf());
+            } else if p.is_dir() {
+                walk(p, out);
+            }
+            return;
+        }
+        let fixed: Vec<&str> = pattern.split('/').take_while(|c| !wild(c)).collect();
+        if fixed.len() > 1 && !Path::new(&fixed.join("/")).is_dir() {
+            return;
+        }
+    }
     let opts = MatchOptions {
         case_sensitive: !ignore_case,
         require_literal_separator: true,

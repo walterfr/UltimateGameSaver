@@ -142,7 +142,9 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
 - `Set-Content -NoNewline` falhou em uma forma de chamada; prefira as ferramentas de edição de arquivo.
 - Avisos de CRLF do git são esperados.
 - `.codegraph/` é índice local de ferramenta — está no `.gitignore`.
-- O scan completo leva ~11–15 s (parse do manifesto + globs); o app faz isso fora da thread da UI.
+- O scan completo leva ~3,5 s em release (≈0,7 s lendo o manifesto de 53 mil jogos + ≈2,3 s checando 45 mil padrões); o app faz isso fora da thread da UI.
+  - `scan::collect` checa a parte fixa do caminho com um `stat` antes de chamar o `glob` (que, sem diferenciar maiúsculas, lista cada pasta do caminho): de 11,3 s para 2,3 s. Esse atalho só vale no Windows ou com padrão que diferencia maiúsculas (no Linux, prefixos Wine ainda passam pelo `glob`).
+  - Paralelizar o scan em threads foi medido e ficou ~4x **mais lento** no Windows (disputa no disco) — está sequencial de propósito.
 
 ## CI
 
