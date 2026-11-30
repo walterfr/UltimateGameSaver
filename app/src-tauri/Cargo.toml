@@ -1,6 +1,6 @@
 [package]
 name = "ugs-app"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 # lib: o Android carrega o app como biblioteca nativa (cdylib)

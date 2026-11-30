@@ -123,7 +123,7 @@ Cada jogo é procurado em: cada instalação que casa (Steam id, GOG id, nome da
 - Mínimo de dependências e de código: preferir stdlib e recursos nativos (ex.: `reg.exe` para registro, seletor de pasta nativo, `<dialog>` HTML). Simplificações deliberadas levam comentário `ponytail:` dizendo o limite e como evoluir.
 - Testes: um teste pequeno por lógica não trivial, sem frameworks. **Testes têm que ser herméticos** — regras com caminho fixo (ex.: `C:/RetroArch-Win64`) acham coisas reais da máquina; filtre resultados pela pasta temporária do teste.
 - Commits no estilo Conventional Commits (`feat:`, `fix:`, `build:`, `docs:`), mensagem em português.
-- Versão: alterar em `app/src-tauri/tauri.conf.json` e nos três `Cargo.toml` (atual: 0.2.0).
+- Versão: alterar em `app/src-tauri/tauri.conf.json` e nos três `Cargo.toml` (atual: 0.3.0).
 
 ## Releases
 
